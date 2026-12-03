@@ -1,0 +1,137 @@
+# The .env file in this project folder supplies the settings below.
+services:
+  php:
+    # Build the PHP and Apache image using this project's Dockerfile.
+    build:
+      context: .
+      dockerfile: docker/php/Dockerfile
+
+    # Container name used for Docker commands.
+    container_name: ${PHP_CONTAINER_NAME:-ladk_php_container}
+
+    # Share local project files with the folder used inside the container.
+    volumes:
+      - .:${PHP_WORKDIR:-/var/www/html}
+
+    # Format is host_port:container_port. PHP_HOST_PORT is set in .env.
+    ports:
+      - "${PHP_HOST_PORT:-8000}:${APACHE_CONTAINER_PORT:-80}"
+
+    restart: unless-stopped
+
+    # PHP starts after MySQL is declared.
+    depends_on:
+      mysql:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+
+    networks:
+      - app-network
+
+  mysql:
+    # Reuse DB_DATABASE, DB_USERNAME, and DB_PASSWORD from Laravel's .env file.
+    image: ${MYSQL_IMAGE:-mysql:8.0}
+    container_name: ${MYSQL_CONTAINER_NAME:-ladk_mysql_container}
+    restart: unless-stopped
+
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${DB_DATABASE:-test_db}
+      MYSQL_USER: ${DB_USERNAME:-sandesh_mysql}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-Sandesh@123}
+
+    # Map the host port to MySQL's internal port.
+    ports:
+      - "${MYSQL_HOST_PORT:-3306}:${DB_PORT:-3306}"
+
+    # Keep database records after containers are removed.
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+    networks:
+      - app-network
+
+  kafka:
+    image: ${KAFKA_IMAGE:-confluentinc/cp-kafka:7.7.1}
+    container_name: ${KAFKA_CONTAINER_NAME:-ladk_kafka_container}
+    restart: unless-stopped
+
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+
+    ports:
+      - "${KAFKA_HOST_PORT:-9092}:9092"
+
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:29092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+    networks:
+      - app-network
+
+  kafka-ui:
+    image: ${KAFKA_UI_IMAGE:-provectuslabs/kafka-ui:latest}
+    container_name: ${KAFKA_UI_CONTAINER_NAME:-ladk_kafka_ui_container}
+    restart: unless-stopped
+
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+
+    ports:
+      - "${KAFKA_UI_HOST_PORT:-8081}:8080"
+
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+    networks:
+      - app-network
+
+  phpmyadmin:
+    image: ${PHPMYADMIN_IMAGE:-phpmyadmin/phpmyadmin}
+    container_name: ${PHPMYADMIN_CONTAINER_NAME:-ladk_phpmyadmin_container}
+    restart: unless-stopped
+
+    environment:
+      # DB_HOST is reused so phpMyAdmin connects to the MySQL service.
+      PMA_HOST: ${DB_HOST:-mysql}
+      PMA_ARBITRARY: 1
+
+    ports:
+      - "${PHPMYADMIN_HOST_PORT:-8080}:80"
+
+    depends_on:
+      - mysql
+
+    networks:
+      - app-network
+
+# Named storage keeps MySQL data safe across container restarts.
+volumes:
+  mysql_data:
+  kafka_data:
+
+# A private network lets containers reach each other by service name.
+networks:
+  app-network:
+    driver: bridge
